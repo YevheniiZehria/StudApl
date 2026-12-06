@@ -1,0 +1,12 @@
+{
+  "name": "studapl",
+  "private": true,
+  "scripts": {
+    "setup": "node scripts/setup-backend.mjs && npm --prefix desktop-app install",
+    "dev": "npm --prefix desktop-app run dev",
+    "check": "node scripts/check.mjs",
+    "build:backend": "node scripts/build-backend.mjs",
+    "dist:win": "npm run build:backend && npm --prefix desktop-app run dist:win",
+    "dist:mac": "npm run build:backend && npm --prefix desktop-app run dist:mac"
+  }
+}

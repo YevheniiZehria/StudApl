@@ -1,0 +1,17 @@
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+backend/build/
+backend/dist/
+desktop-app/out/
+desktop-app/release/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+.env
+!.env.example
+dist/
