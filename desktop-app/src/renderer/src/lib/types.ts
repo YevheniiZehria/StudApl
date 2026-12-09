@@ -94,7 +94,7 @@ export interface LookupResult {
   explanation: string
   pos: string
   ipa: string
-  source: 'cache' | 'cache-generic' | 'ai'
+  source: 'cache' | 'cache-generic' | 'ai' | 'vocab'
   word_id: number | null
   status: Status | null
   forms: string[]
@@ -143,4 +143,18 @@ export interface Settings {
   layout: 'auto' | 'single' | 'spread'
   has_gemini_key: boolean
   has_openai_key: boolean
+}
+
+export interface Nuance {
+  text: string
+  lemma: string
+  pos: string
+  grammar: string
+  synonyms: { word: string; register: string }[]
+  trap: string
+}
+
+export interface Coverage {
+  coverage: number
+  saved: number
 }

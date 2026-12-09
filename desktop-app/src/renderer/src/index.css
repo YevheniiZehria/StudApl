@@ -9,6 +9,8 @@
   --line: #e4e0d6;
   --accent: #b45309;
   --learning: rgba(251, 191, 36, 0.32);
+  --hl-new: rgba(245, 158, 11, 0.75);
+  --hl-learning: rgba(59, 130, 246, 0.6);
   --hover: rgba(59, 130, 246, 0.12);
   color-scheme: light;
 }
@@ -20,6 +22,8 @@
   --line: #d8c8a2;
   --accent: #9a4a07;
   --learning: rgba(217, 119, 6, 0.26);
+  --hl-new: rgba(217, 119, 6, 0.7);
+  --hl-learning: rgba(37, 99, 235, 0.5);
   --hover: rgba(120, 80, 20, 0.12);
   color-scheme: light;
 }
@@ -31,6 +35,8 @@
   --line: #2e3138;
   --accent: #f59e0b;
   --learning: rgba(245, 158, 11, 0.22);
+  --hl-new: rgba(251, 191, 36, 0.7);
+  --hl-learning: rgba(96, 165, 250, 0.65);
   --hover: rgba(147, 197, 253, 0.14);
   color-scheme: dark;
 }
@@ -101,8 +107,18 @@ body {
 .book .w:hover {
   background: var(--hover);
 }
+.book .w.new,
 .book .w.learning {
-  background: var(--learning);
+  text-decoration: underline 2px var(--hl-new);
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+}
+.book .w.learning {
+  text-decoration-color: var(--hl-learning);
+}
+.book.no-hl .w.new,
+.book.no-hl .w.learning {
+  text-decoration: none;
 }
 .book .w.active {
   outline: 2px solid var(--accent);

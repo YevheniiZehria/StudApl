@@ -1,7 +1,19 @@
 import { autoUpdate, flip, offset, shift, useFloating } from '@floating-ui/react-dom'
-import { Check, CloudOff, GraduationCap, Loader2, RotateCcw, Trash2, Volume2, X } from 'lucide-react'
-import { useLayoutEffect } from 'react'
-import type { LookupResult, Status } from '@/lib/types'
+import {
+  AlertTriangle,
+  Check,
+  CloudOff,
+  GraduationCap,
+  Loader2,
+  Microscope,
+  RotateCcw,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react'
+import { useLayoutEffect, useState } from 'react'
+import { api } from '@/lib/api'
+import type { LookupResult, Nuance, Status } from '@/lib/types'
 
 export interface PopoverState {
   id: number
@@ -19,6 +31,80 @@ interface Props {
   onSpeak: (text: string) => void
   onStatus: (s: Status | null) => void
   onRetry: () => void
+  bookId?: number
+}
+
+type NuanceState = { id: number; data: Nuance | null; error: string | null }
+
+const REGISTER_STYLE: Record<string, string> = {
+  formal: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+  casual: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+  slang: 'bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300',
+}
+
+/** On-demand grammar breakdown, register-tagged synonyms and learner traps. */
+function NuancePanel({ pop, bookId }: { pop: PopoverState; bookId?: number }) {
+  const [st, setSt] = useState<NuanceState | null>(null)
+  const cur = st?.id === pop.id ? st : null
+
+  const load = () => {
+    const id = pop.id
+    setSt({ id, data: null, error: null })
+    api<Nuance>('/lookup/nuance', {
+      method: 'POST',
+      json: { text: pop.text, sentence: pop.sentence, book_id: bookId ?? null },
+    })
+      .then((data) => setSt((s) => (s?.id === id ? { id, data, error: null } : s)))
+      .catch((e: Error) => setSt((s) => (s?.id === id ? { id, data: null, error: e.message } : s)))
+  }
+
+  if (!cur || cur.error)
+    return (
+      <div className="mt-2">
+        {cur?.error && <p className="mb-1 text-xs text-red-500">{cur.error}</p>}
+        <button onClick={load} className="flex items-center gap-1.5 text-xs text-accent hover:underline">
+          <Microscope size={13} /> Deep dive: grammar &amp; nuance
+        </button>
+      </div>
+    )
+  if (!cur.data)
+    return (
+      <p className="mt-2 flex items-center gap-1.5 text-xs text-muted">
+        <Loader2 size={12} className="animate-spin" /> Analyzing grammar &amp; nuance…
+      </p>
+    )
+  const n = cur.data
+  return (
+    <div className="mt-3 space-y-1.5 rounded-lg bg-panel/60 p-2.5 text-xs leading-relaxed">
+      <p>
+        <b className="font-medium">{n.lemma}</b>
+        {n.pos && <span className="italic text-muted"> · {n.pos}</span>}
+        {n.grammar && <span className="text-ink/85"> — {n.grammar}</span>}
+      </p>
+      {n.synonyms.length > 0 && (
+        <p className="flex flex-wrap items-center gap-1.5">
+          <span className="text-muted">Synonyms:</span>
+          {n.synonyms.map((sy) => (
+            <span key={sy.word} className="flex items-center gap-1">
+              {sy.word}
+              {sy.register && (
+                <span
+                  className={`rounded px-1 text-[10px] ${REGISTER_STYLE[sy.register] ?? 'bg-panel text-muted'}`}
+                >
+                  {sy.register}
+                </span>
+              )}
+            </span>
+          ))}
+        </p>
+      )}
+      {n.trap && (
+        <p className="flex gap-1.5 text-amber-700 dark:text-amber-300">
+          <AlertTriangle size={13} className="mt-0.5 shrink-0" /> {n.trap}
+        </p>
+      )}
+    </div>
+  )
 }
 
 function Skeleton() {
@@ -31,7 +117,7 @@ function Skeleton() {
   )
 }
 
-export default function WordPopover({ pop, onClose, onSpeak, onStatus, onRetry }: Props) {
+export default function WordPopover({ pop, onClose, onSpeak, onStatus, onRetry, bookId }: Props) {
   const { refs, floatingStyles } = useFloating({
     strategy: 'fixed',
     placement: 'bottom',
@@ -109,9 +195,13 @@ export default function WordPopover({ pop, onClose, onSpeak, onStatus, onRetry }
             {d.explanation && <p className="mt-2 text-sm leading-relaxed text-ink/85">{d.explanation}</p>}
             {pop.loading && (
               <p className="mt-2 flex items-center gap-1.5 text-xs text-muted">
-                <Loader2 size={12} className="animate-spin" /> Refining for this sentence…
+                <Loader2 size={12} className="animate-spin" />
+                {d.source === 'vocab'
+                  ? 'From your vocabulary · refining for this sentence…'
+                  : 'Refining for this sentence…'}
               </p>
             )}
+            {!pop.loading && !pop.error && <NuancePanel pop={pop} bookId={bookId} />}
             {!pop.loading && d.source === 'cache-generic' && (
               <p className="mt-2 flex items-center gap-1.5 text-xs text-muted">
                 <CloudOff size={12} /> Offline: explanation from an earlier sentence.

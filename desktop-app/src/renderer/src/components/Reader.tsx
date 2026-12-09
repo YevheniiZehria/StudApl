@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronLeft, ChevronRight, List, Loader2 } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight, Highlighter, List, Loader2 } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { FONTS, useSettings } from '@/hooks/useSettings'
 import { useTTS } from '@/hooks/useTTS'
@@ -6,6 +6,27 @@ import { api } from '@/lib/api'
 import { norm, sentenceAround, tokenize } from '@/lib/text'
 import type { Block, BookFull, ChapterContent, LookupResult, Status } from '@/lib/types'
 import WordPopover, { type PopoverState } from './WordPopover'
+
+// Common long words not worth pre-fetching.
+const PREFETCH_SKIP = new Set([
+  'because',
+  'through',
+  'without',
+  'between',
+  'another',
+  'himself',
+  'herself',
+  'nothing',
+  'something',
+  'everything',
+  'someone',
+  'however',
+  'already',
+  'against',
+  'anything',
+  'everyone',
+])
+const PREFETCH_MAX = 6
 
 interface Props {
   bookId: number
@@ -98,12 +119,26 @@ export default function Reader({ bookId, onTitle, onClose }: Props) {
   const reqId = useRef(0)
   const activeSpan = useRef<HTMLElement | null>(null)
   const wheel = useRef({ acc: 0, at: 0 })
+  const session = useRef(new Map<string, LookupResult>())
+  const prefetched = useRef(new Set<string>())
+  const [highlights, setHighlights] = useState(() => localStorage.getItem('reader.highlights') !== 'off')
+
+  const toggleHighlights = () =>
+    setHighlights((h) => {
+      localStorage.setItem('reader.highlights', h ? 'off' : 'on')
+      return !h
+    })
+
+  // Load a local model into VRAM before the first click (no-op for cloud providers).
+  useEffect(() => {
+    api('/ai/warmup', { method: 'POST' }).catch(() => {})
+  }, [])
 
   // ---------- load ----------
   useEffect(() => {
     api<BookFull>(`/books/${bookId}`)
       .then(async (b) => {
-        const q = b.language ? `?lang=${encodeURIComponent(b.language)}` : ''
+        const q = `?detail=true${b.language ? `&lang=${encodeURIComponent(b.language)}` : ''}`
         const st = await api<Record<string, string>>(`/vocab/statuses${q}`)
         statuses.current = new Map(Object.entries(st))
         setBook(b)
@@ -205,16 +240,20 @@ export default function Reader({ bookId, onTitle, onClose }: Props) {
     const el = contentRef.current
     if (!el) return
     el.querySelectorAll<HTMLElement>('span.w').forEach((s) => {
-      s.classList.toggle('learning', statuses.current.get(s.dataset.w!) === 'learning')
+      const st = statuses.current.get(s.dataset.w!)
+      s.classList.toggle('new', st === 'new')
+      s.classList.toggle('learning', st === 'learning')
     })
   }, [content])
 
-  const applyStatus = useCallback((forms: string[], status: Status | null) => {
+  /** status: 'new' (saved, never reviewed) | 'learning' | 'known' | null (removed). */
+  const applyStatus = useCallback((forms: string[], status: string | null) => {
     const el = contentRef.current
     for (const f of forms) {
       if (status) statuses.current.set(f, status)
       else statuses.current.delete(f)
       el?.querySelectorAll<HTMLElement>(`span.w[data-w="${CSS.escape(f)}"]`).forEach((s) => {
+        s.classList.toggle('new', status === 'new')
         s.classList.toggle('learning', status === 'learning')
       })
     }
@@ -264,6 +303,12 @@ export default function Reader({ bookId, onTitle, onClose }: Props) {
   const lookup = useCallback(
     (text: string, sentence: string, rect: DOMRect) => {
       const id = ++reqId.current
+      const key = `${text}|${sentence}`
+      const hit = session.current.get(key)
+      if (hit) {
+        setPop({ id, text, sentence, rect, data: hit, loading: false, error: null })
+        return
+      }
       setPop({ id, text, sentence, rect, data: null, loading: true, error: null })
       const params = new URLSearchParams({ text, sentence, book_id: String(bookId) })
       api<LookupResult>(`/lookup/cached?${params}`)
@@ -272,7 +317,12 @@ export default function Reader({ bookId, onTitle, onClose }: Props) {
       api<LookupResult>('/lookup', { method: 'POST', json: { text, sentence, book_id: bookId } })
         .then((r) => {
           setPop((p) => (p?.id === id ? { ...p, data: r, loading: false, error: null } : p))
-          if (r.status && !text.includes(' ')) applyStatus(r.forms, r.status)
+          if (r.source !== 'cache-generic') session.current.set(key, r)
+          if (r.status && !text.includes(' ')) {
+            // A fresh lookup of an unreviewed word stays "new" until it is reviewed or set.
+            const prev = r.forms.map((f) => statuses.current.get(f)).find(Boolean)
+            applyStatus(r.forms, r.status === 'learning' && prev !== 'learning' ? 'new' : r.status)
+          }
         })
         .catch((e: Error) => setPop((p) => (p?.id === id ? { ...p, loading: false, error: e.message } : p)))
     },
@@ -332,10 +382,57 @@ export default function Reader({ bookId, onTitle, onClose }: Props) {
     if (status) await api(`/vocab/${d.word_id}`, { method: 'PATCH', json: { status } })
     else await api(`/vocab/${d.word_id}`, { method: 'DELETE' })
     applyStatus(forms, status)
+    session.current.delete(`${pop!.text}|${pop!.sentence}`)
     setPop((p) =>
       p?.data ? { ...p, data: { ...p.data, status, word_id: status ? p.data.word_id : null } } : p,
     )
   }
+
+  // ---------- background pre-fetch (local models only) ----------
+  // Warms the lookup cache for a few long, unsaved words on the visible page, one at a time.
+  // Any open popover (i.e. a manual click) aborts the queue so user lookups go first.
+  const popOpen = pop !== null
+  const ready0 = content?.index === chapter
+  useEffect(() => {
+    if (settings!.provider !== 'ollama' || !ready0 || popOpen || !content) return
+    const ctl = new AbortController()
+    const t = setTimeout(async () => {
+      const view = contentRef.current?.parentElement?.getBoundingClientRect()
+      const el = contentRef.current
+      if (!view || !el) return
+      const jobs: { text: string; sentence: string }[] = []
+      const seen = new Set<string>()
+      for (const span of el.querySelectorAll<HTMLElement>('span.w')) {
+        const r = span.getBoundingClientRect()
+        if (r.left < view.left || r.right > view.right) continue
+        const w = span.dataset.w!
+        if (w.length < 7 || seen.has(w) || statuses.current.has(w) || PREFETCH_SKIP.has(w)) continue
+        const p = span.closest<HTMLElement>('[data-p]')
+        if (!p) continue
+        seen.add(w)
+        const para = content.blocks[Number(p.dataset.p)].text
+        const start = Number(span.dataset.o)
+        const text = span.textContent ?? ''
+        jobs.push({ text, sentence: sentenceAround(para, start, start + text.length) })
+        if (jobs.length >= PREFETCH_MAX) break
+      }
+      for (const j of jobs) {
+        const key = `${j.text}|${j.sentence}`
+        if (ctl.signal.aborted) return
+        if (prefetched.current.has(key)) continue
+        prefetched.current.add(key)
+        await api('/lookup/prefetch', {
+          method: 'POST',
+          json: { ...j, book_id: bookId },
+          signal: ctl.signal,
+        }).catch(() => prefetched.current.delete(key))
+      }
+    }, 800)
+    return () => {
+      clearTimeout(t)
+      ctl.abort()
+    }
+  }, [settings, ready0, popOpen, content, page, bookId])
 
   // ---------- keyboard / wheel ----------
   useEffect(() => {
@@ -416,6 +513,16 @@ export default function Reader({ bookId, onTitle, onClose }: Props) {
           <List size={16} />
           <span className="truncate">{ch.title}</span>
         </button>
+        <div className="flex-1" />
+        <button
+          onClick={toggleHighlights}
+          title="Underline saved words (amber: new, blue: learning)"
+          className={`flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs hover:bg-panel hover:text-ink ${
+            highlights ? 'bg-panel text-ink' : ''
+          }`}
+        >
+          <Highlighter size={13} /> Highlights: {highlights ? 'On' : 'Off'}
+        </button>
       </div>
 
       {showToc && (
@@ -453,7 +560,7 @@ export default function Reader({ bookId, onTitle, onClose }: Props) {
           <div className="mx-auto h-full overflow-hidden" style={{ width: innerW }}>
             <div
               ref={contentRef}
-              className="book h-full"
+              className={`book h-full ${highlights ? '' : 'no-hl'}`}
               onMouseUp={onMouseUp}
               style={{
                 width: innerW,
@@ -511,6 +618,7 @@ export default function Reader({ bookId, onTitle, onClose }: Props) {
           onSpeak={speak}
           onStatus={setStatus}
           onRetry={() => lookup(pop.text, pop.sentence, pop.rect)}
+          bookId={bookId}
         />
       )}
     </div>
