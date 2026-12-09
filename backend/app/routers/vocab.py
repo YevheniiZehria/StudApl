@@ -6,7 +6,7 @@ from ..db import get_db
 from ..models import Word
 from ..schemas import StatusIn, WordOut
 from ..settings_store import get_settings
-from ..vocab_service import forms_of, to_out
+from ..vocab_service import form_statuses, to_out
 
 router = APIRouter(prefix="/vocab", tags=["vocab"])
 
@@ -29,14 +29,14 @@ def list_words(
 
 
 @router.get("/statuses")
-def statuses(lang: str | None = None, db: Session = Depends(get_db)) -> dict[str, str]:
-    """Map of every known surface form -> status, used to style words in the reader."""
-    lang = lang or get_settings(db)["src_lang"]
-    out: dict[str, str] = {}
-    for w in db.scalars(select(Word).where(Word.lang == lang, Word.is_phrase.is_(False))):
-        for f in [w.lemma, *forms_of(w)]:
-            out[f] = w.status
-    return out
+def statuses(
+    lang: str | None = None, detail: bool = False, db: Session = Depends(get_db)
+) -> dict[str, str]:
+    """Map of every known surface form -> status, used to style words in the reader.
+
+    With `detail`, learning words never reviewed yet are reported as "new".
+    """
+    return form_statuses(db, lang or get_settings(db)["src_lang"], detail)
 
 
 @router.get("/stats")

@@ -96,10 +96,30 @@ class LookupOut(BaseModel):
     explanation: str
     pos: str
     ipa: str
-    source: Literal["cache", "cache-generic", "ai"]
+    source: Literal["cache", "cache-generic", "ai", "vocab"]
     word_id: int | None = None
     status: Status | None = None
     forms: list[str] = []
+
+
+class Synonym(BaseModel):
+    word: str
+    # "register" would shadow a BaseModel attribute; FastAPI serializes by alias.
+    register_: str = Field(default="", alias="register")
+
+
+class NuanceOut(BaseModel):
+    text: str
+    lemma: str
+    pos: str
+    grammar: str
+    synonyms: list[Synonym]
+    trap: str
+
+
+class CoverageOut(BaseModel):
+    coverage: int  # % of the book's word occurrences not marked new/learning
+    saved: int  # distinct vocab words looked up in this book
 
 
 class ContextOut(BaseModel):

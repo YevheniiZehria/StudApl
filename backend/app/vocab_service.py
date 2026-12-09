@@ -40,6 +40,15 @@ def to_out(w: Word) -> WordOut:
     )
 
 
+def form_statuses(db: Session, lang: str, detail: bool = False) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for w in db.scalars(select(Word).where(Word.lang == lang, Word.is_phrase.is_(False))):
+        st = "new" if detail and w.status == "learning" and w.reps == 0 else w.status
+        for f in [w.lemma, *forms_of(w)]:
+            out[f] = st
+    return out
+
+
 def find_word(db: Session, lang: str, text_norm: str) -> Word | None:
     """Find a saved word by lemma or by any surface form seen before."""
     word = db.scalar(select(Word).where(Word.lang == lang, Word.lemma == text_norm))

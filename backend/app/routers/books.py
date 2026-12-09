@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..coverage import coverage
 from ..db import get_db
 from ..library_service import save_parsed
 from ..models import Book, Chapter, utcnow
@@ -24,6 +25,7 @@ from ..schemas import (
     BookPreview,
     BookTextIn,
     ChapterOut,
+    CoverageOut,
     ProgressIn,
     TocEntry,
 )
@@ -56,6 +58,12 @@ async def _parse_upload(file: UploadFile) -> ParsedDoc:
 def list_books(db: Session = Depends(get_db)):
     q = select(Book).order_by(Book.last_opened_at.desc().nulls_last(), Book.created_at.desc())
     return db.scalars(q).all()
+
+
+@router.get("/coverage", response_model=dict[int, CoverageOut])
+def books_coverage(db: Session = Depends(get_db)):
+    """Per-book lexical coverage vs. the vocab bank, for the library badges."""
+    return coverage(db, get_settings(db)["src_lang"])
 
 
 @router.get("/formats")

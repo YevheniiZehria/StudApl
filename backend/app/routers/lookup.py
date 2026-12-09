@@ -1,14 +1,14 @@
 import hashlib
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..ai import AIError, Explanation
+from ..ai import AIError, Explanation, Nuance
 from ..db import get_db
 from ..models import Book, LookupCache
-from ..schemas import LookupIn, LookupOut
+from ..schemas import LookupIn, LookupOut, NuanceOut
 from ..settings_store import get_settings
 from ..vocab_service import find_word, forms_of, normalize, record_lookup
 
@@ -54,9 +54,21 @@ def cached(
     exp, source = _cache_get(db, exact_key), "cache"
     if exp is None:
         exp, source = _cache_get(db, generic_key), "cache-generic"
+    word = find_word(db, src, text_norm)
+    if exp is None and word is not None and word.translation:
+        # Saved in the vocab bank but never cached under these languages: still instant.
+        exp, source = (
+            Explanation(
+                lemma=word.lemma,
+                translation=word.translation,
+                explanation=word.explanation,
+                pos=word.pos,
+                ipa=word.ipa,
+            ),
+            "vocab",
+        )
     if exp is None:
         raise HTTPException(404, "Not cached")
-    word = find_word(db, src, text_norm)
     return LookupOut(
         text=text,
         source=source,  # pyright: ignore[reportArgumentType]
@@ -106,3 +118,50 @@ async def lookup(body: LookupIn, request: Request, db: Session = Depends(get_db)
         forms=forms_of(word),
         **exp.__dict__,
     )
+
+
+@router.post("/prefetch", status_code=204)
+async def prefetch(body: LookupIn, request: Request, db: Session = Depends(get_db)):
+    """Warm the lookup cache in the background. Does NOT add the word to the vocab bank."""
+    s = get_settings(db)
+    src, tgt = _langs(db, s, body.book_id)
+    text = " ".join(body.text.split())
+    text_norm = normalize(text)
+    if not text_norm:
+        return Response(status_code=204)
+    exact_key, generic_key = _keys(src, tgt, text_norm, body.sentence)
+    if _cache_get(db, exact_key) is not None:
+        return Response(status_code=204)
+    provider = request.app.state.provider_factory(s, request.app.state.secrets)
+    try:
+        exp = await provider.explain(text, body.sentence, src, tgt)
+    except AIError as e:
+        raise HTTPException(502, str(e)) from e
+    _cache_put(db, exact_key, exp)
+    _cache_put(db, generic_key, exp, overwrite=False)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/nuance", response_model=NuanceOut)
+async def nuance(body: LookupIn, request: Request, db: Session = Depends(get_db)):
+    """On-demand grammar breakdown, register-tagged synonyms and learner traps (cached)."""
+    s = get_settings(db)
+    src, tgt = _langs(db, s, body.book_id)
+    text = " ".join(body.text.split())
+    text_norm = normalize(text)
+    if not text_norm:
+        raise HTTPException(422, "Nothing to look up.")
+    key = "nuance|" + _keys(src, tgt, text_norm, body.sentence)[0]
+    row = db.scalar(select(LookupCache).where(LookupCache.key == key))
+    if row is not None:
+        nu = Nuance(**json.loads(row.payload))
+    else:
+        provider = request.app.state.provider_factory(s, request.app.state.secrets)
+        try:
+            nu = await provider.nuance(text, body.sentence, src, tgt)
+        except AIError as e:
+            raise HTTPException(502, str(e)) from e
+        db.add(LookupCache(key=key, payload=json.dumps(nu.__dict__, ensure_ascii=False)))
+        db.commit()
+    return NuanceOut(text=text, **nu.__dict__)  # pyright: ignore[reportArgumentType]

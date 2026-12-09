@@ -10,10 +10,10 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .ai import make_provider
+from .ai import close_ai_client, make_provider
 from .db import make_engine, make_sessionmaker
 from .discovery.book_discovery_service import make_client
-from .routers import books, discover, lookup, review, settings, vocab
+from .routers import ai, books, discover, lookup, review, settings, vocab
 
 OPEN_PATHS = {"/health"}
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"  # backend/.env (dev)
@@ -26,10 +26,11 @@ def create_app(data_dir: Path, token: str | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
-        for t in list(app.state.install_tasks):
+        for t in [*app.state.install_tasks, *app.state.bg_tasks]:
             t.cancel()
         if app.state.http is not None:
             await app.state.http.aclose()
+        await close_ai_client()
 
     app = FastAPI(title="StudApl Reader backend", docs_url=None, redoc_url=None, lifespan=lifespan)
     engine = make_engine(data_dir / "studapl.db")
@@ -48,6 +49,7 @@ def create_app(data_dir: Path, token: str | None = None) -> FastAPI:
     app.state.discovery = None
     app.state.install_jobs = {}
     app.state.install_tasks = set()
+    app.state.bg_tasks = set()
     app.state.install_backoff = 0.5
     app.state.google_books_key = os.environ.get("GOOGLE_BOOKS_API_KEY", "").strip() or None
     app.state.discovery_contact = os.environ.get("DISCOVERY_CONTACT", "").strip() or None
@@ -77,6 +79,7 @@ def create_app(data_dir: Path, token: str | None = None) -> FastAPI:
     )
 
     for r in (
+        ai.router,
         books.router,
         lookup.router,
         vocab.router,
