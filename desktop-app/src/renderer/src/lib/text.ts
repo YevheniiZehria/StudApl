@@ -56,3 +56,24 @@ export function highlightParts(sentence: string, forms: string[]): { t: string; 
   if (last < sentence.length) parts.push({ t: sentence.slice(last), hit: false })
   return parts
 }
+
+function editDistance(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]
+    for (let j = 1; j <= b.length; j++)
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+    prev = cur
+  }
+  return prev[b.length]
+}
+
+/** Typo-tolerant answer check: exact form/lemma, or 1 edit (2 for long words). */
+export function answerMatches(answer: string, accepted: string[]): boolean {
+  const a = norm(answer.trim())
+  if (!a) return false
+  return accepted.some((f) => {
+    const t = norm(f)
+    return a === t || editDistance(a, t) <= (t.length >= 8 ? 2 : t.length >= 4 ? 1 : 0)
+  })
+}

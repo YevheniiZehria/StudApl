@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '@/lib/api'
 import { useCoverUrl } from './BookCover'
 import { ACCEPTED } from '@/lib/importBook'
-import type { Book } from '@/lib/types'
+import type { Book, Coverage } from '@/lib/types'
 
 interface Props {
   version: number
@@ -52,11 +52,15 @@ function Cover({ b }: { b: Book }) {
 export default function Library({ version, onOpen, onImport }: Props) {
   const [books, setBooks] = useState<Book[] | null>(null)
   const [stats, setStats] = useState<{ learning: number; known: number } | null>(null)
+  const [coverage, setCoverage] = useState<Record<number, Coverage>>({})
   const input = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     api<Book[]>('/books').then(setBooks)
     api<{ learning: number; known: number }>('/vocab/stats').then(setStats)
+    api<Record<number, Coverage>>('/books/coverage')
+      .then(setCoverage)
+      .catch(() => {})
   }, [version])
 
   const remove = async (b: Book) => {
@@ -113,6 +117,7 @@ export default function Library({ version, onOpen, onImport }: Props) {
         <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-6">
           {books?.map((b) => {
             const pct = progressOf(b)
+            const cov = coverage[b.id]
             return (
               <div key={b.id} className="group relative">
                 <button onClick={() => onOpen(b.id)} className="block w-full text-left">
@@ -124,6 +129,15 @@ export default function Library({ version, onOpen, onImport }: Props) {
                   <p className="text-xs text-muted">
                     {pct}% · {Math.round(b.word_count / 1000)}k words
                   </p>
+                  {cov && cov.saved > 0 && (
+                    <p
+                      className="mt-1 inline-block rounded-full bg-panel px-2 py-0.5 text-[11px] text-muted"
+                      title="Lexical coverage: share of this book's words you are not currently learning"
+                    >
+                      <span className="font-medium text-ink">{cov.coverage}% known</span> · {cov.saved} words
+                      saved
+                    </p>
+                  )}
                 </button>
                 <button
                   onClick={() => remove(b)}
